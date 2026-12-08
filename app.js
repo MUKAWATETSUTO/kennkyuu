@@ -145,12 +145,15 @@
     device: /Mobi|Android|iPhone/i.test(navigator.userAgent) ? "mobile" : "desktop",
     attr_field: "", attr_it_major: "", attr_prog: "", attr_dev: "", attr_intern: "",
     attr_cert_ip: "", attr_cert_fe: "", attr_cert_ap: "", attr_cert_other: "", attr_cert_none: "",
+    // 今いちばん興味のある職種（任意）と、それが診断結果で何位だったか（診断の当たり具合を見るため）
+    want_job: "", want_text: "", want_rank: "", want_match: "",
   };
   ALL_IDS.forEach(id => { rec["q_" + id] = ""; });
   ALL_IDS.forEach(id => { rec["t_" + id] = ""; });
   Object.assign(rec, {
     questions_sec: "", n_changes: 0, n_back: 0, n_skip: "", max_streak: "", same_ratio: "",
-    result_class: "", // judged＝判定できた / other＝全部スキップで判定できず「その他」
+    result_class: "", // judged＝判定できた / other＝判定できず「その他」
+    other_reason: "", // other のときの理由：all_skip＝全部スキップ / all_middle＝全部真ん中 / middle_skip＝真ん中とスキップだけ / all_same＝全部同じ丸
   });
   AXES.forEach(a => { rec["score_" + a.key] = ""; });
   Object.assign(rec, {
@@ -338,13 +341,31 @@
       <div class="field"><div class="q">持っている資格（あてはまるものすべて）</div>
         ${CERTS.map(([k, l]) => `<label class="check"><input type="checkbox" data-cert="${k}"> ${l}</label>`).join("")}
       </div>
+      <div class="field"><div class="q">今いちばん興味のある職種 <span class="sub">（任意・あればご記入ください）</span></div>
+        <p class="sub" style="margin-top:0">わからなければ、選ばずに進んでかまいません。</p>
+        <div class="grid3">${JOBS.map(j => `<button class="opt want" data-want="${j.id}">${j.icon} ${j.name.replace(/[（(].*$/, "")}</button>`).join("")}</div>
+        <div class="opts" style="margin-top:8px">
+          <button class="opt want" data-want="other">その他（自由に記入）</button>
+          <input type="text" id="wantText" placeholder="例：Webデザイナー、データサイエンティスト" maxlength="40" hidden>
+          <button class="opt want" data-want="undecided">まだ決めていない</button>
+        </div>
+      </div>
       <div class="actions"><button class="btn" id="go" disabled>診断をはじめる（${ADAPTIVE() ? adaptiveLabel() : QS.length}問）</button></div>
     `);
     const go = document.getElementById("go");
     const vals = {};
     const certs = [...$app.querySelectorAll("[data-cert]")];
     const validate = () => { go.disabled = !(ATTRS.every(a => vals[a.key]) && certs.some(c => c.checked)); };
-    $app.querySelectorAll(".opt").forEach(b => b.onclick = () => {
+    // 興味のある職種（任意）：もう一度押すと選択を外せる。「その他」は自由記入欄を開く
+    let want = "";
+    const wantText = document.getElementById("wantText");
+    $app.querySelectorAll("[data-want]").forEach(b => b.onclick = () => {
+      want = want === b.dataset.want ? "" : b.dataset.want;
+      $app.querySelectorAll("[data-want]").forEach(x => x.classList.toggle("on", x.dataset.want === want));
+      wantText.hidden = want !== "other";
+      if (want === "other") wantText.focus();
+    });
+    $app.querySelectorAll(".opt[data-k]").forEach(b => b.onclick = () => {
       $app.querySelectorAll(`.opt[data-k="${b.dataset.k}"]`).forEach(x => x.classList.remove("on"));
       b.classList.add("on"); vals[b.dataset.k] = Number(b.dataset.v); validate();
     });
@@ -356,6 +377,8 @@
     go.onclick = () => {
       Object.assign(rec, vals);
       certs.forEach(c => { rec[c.dataset.cert] = c.checked ? 1 : 0; });
+      rec.want_job = want; // 職種ID / other / undecided / 空欄＝答えなかった
+      rec.want_text = want === "other" ? wantText.value.trim() : "";
       qStart = Date.now(); viewQuestion(0);
     };
   }
@@ -422,8 +445,15 @@
       // その軸を全部スキップしたときは「どちらでもない（0）」として扱う
       s[a.key] = vals.length ? vals.reduce((x, y) => x + y, 0) / vals.length : 0;
     });
-    // 全部の問題をスキップした → 判定の基準に達しない（結果は「その他」）
-    const undetermined = !qs.some(answered);
+    // どちらかに寄った答え（真ん中の 3 以外）が1つもない → 判定の基準に達しない（結果は「その他」）
+    //   all_skip＝全部スキップ / all_middle＝全部「どちらとも言えない」/ middle_skip＝真ん中とスキップだけ
+    const leaning = qs.some(q => answered(q) && answers[q.id] !== 3);
+    // 答えた問題が全部同じ丸（全部いちばん左など。スキップは除く）→ よく考えずに押し続けた可能性が高いので「その他」
+    //   all_same＝全部同じ丸（真ん中以外）
+    const vals = qs.filter(answered).map(q => answers[q.id]);
+    const allSame = leaning && vals.every(v => v === vals[0]);
+    const undetermined = !leaning || allSame;
+    const reason = allSame ? "all_same" : leaning ? "" : !qs.some(answered) ? "all_skip" : qs.some(q => answers[q.id] === SKIP) ? "middle_skip" : "all_middle";
     const u = AXES.map(a => s[a.key]);
     // 相性% = 100 × exp(−d² / (2σ²))。d は5軸スコアと職種プロファイルの距離。
     // 近い職種ほど急に高くなるので、1位と2位の差がはっきり出る（順位は距離の近い順のまま）
@@ -432,7 +462,7 @@
       const d2 = j.p.reduce((acc, p, k) => acc + (u[k] - p) ** 2, 0);
       return { job: j, d2, match: Math.round(100 * Math.exp(-d2 / (2 * sigma * sigma))) };
     }).sort((a, b) => a.d2 - b.d2);
-    return { axis: s, ranked, undetermined };
+    return { axis: s, ranked, undetermined, reason };
   }
 
   let result = null, resultShownAt = 0;
@@ -449,14 +479,18 @@
     rec.n_skip = QS.filter(q => answers[q.id] === SKIP).length;
     rec.version = QS.length; // 実際に出した設問数（スキップも含む）
     if (result.undetermined) {
-      // 全部スキップ：判定の基準に達しなかったため「その他」に分類する。スコア・職種は記録しない
+      // 全部スキップ／全部真ん中：判定の基準に達しなかったため「その他」に分類する。スコア・職種は記録しない
       rec.result_class = "other";
+      rec.other_reason = result.reason;
       rec.top1_job = "other";
       step("result");
       viewResult();
       return;
     }
     rec.result_class = "judged";
+    // 興味のある職種が、診断結果で何位・相性何%だったか（9職種から選んだ人だけ）
+    const wi = result.ranked.findIndex(r => r.job.id === rec.want_job);
+    if (wi >= 0) { rec.want_rank = wi + 1; rec.want_match = result.ranked[wi].match; }
     AXES.forEach(a => { rec["score_" + a.key] = +result.axis[a.key].toFixed(3); });
     result.ranked.slice(0, 3).forEach((r, k) => { rec[`top${k + 1}_job`] = r.job.id; rec[`top${k + 1}_match`] = r.match; });
     recordPersona();
@@ -516,14 +550,19 @@
         <div class="label">診断結果</div>
         <div class="hero-icon">❔</div>
         <div class="job">その他</div>
-        <div class="desc" style="text-align:center">すべての質問がスキップされたため、判定の基準に達しませんでした。<br>結果は「その他」に分類されます。</div>
+        <div class="desc" style="text-align:center">${{
+          all_skip: "すべての質問がスキップされたため",
+          all_middle: "すべての質問で「どちらとも言えない」が選ばれたため",
+          middle_skip: "すべての質問が「どちらとも言えない」かスキップだったため",
+          all_same: "すべての質問で同じ答え（同じ丸）が選ばれたため",
+        }[result.reason] || "答えに偏りがなかったため"}、判定の基準に達しませんでした。<br>結果は「その他」に分類されます。</div>
       </div>
       <div class="card">
         <p style="margin-top:0">もう一度診断したいときは、画面を閉じてから、はじめからやり直してください。</p>
         <p class="sub" style="margin-bottom:0">職種の説明は、最初の画面で職種名をタップすると読めます。</p>
       </div>
       ${readOnly ? `<div class="actions"><button class="btn" id="close">閉じる</button></div>` : `
-      <div class="field"><div class="q">スキップした理由があれば教えてください（任意）</div>
+      <div class="field"><div class="q">${result.reason === "all_skip" ? "スキップした" : result.reason === "all_same" ? "同じ答えを選んだ" : "どちらとも言えないを選んだ"}理由があれば教えてください（任意）</div>
         <textarea id="free" placeholder="例：どちらにも当てはまらない質問が多かった"></textarea>
       </div>
       <div class="actions"><button class="btn" id="go">送信する</button></div>`}

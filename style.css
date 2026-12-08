@@ -223,6 +223,9 @@ ul.person li::before { content: "✓"; position: absolute; left: 2px; font-weigh
 .btn.link.skip { margin-top: 4px; text-decoration: underline; }
 .btn.link.skip.on { color: var(--accent); font-weight: 800; }
 
+/* 興味のある職種（任意）：職種名が長いので少し小さく */
+.grid3 .opt.want { font-size: 13px; line-height: 1.35; padding: 10px 4px; text-align: center; }
+
 /* 結果と質問の区切り */
 .divider { display: flex; align-items: center; gap: 10px; margin: 32px 0 6px; color: var(--accent); font-weight: 800; font-size: 15px; }
 .divider::before, .divider::after { content: ""; flex: 1; height: 2px; background: var(--accent-weak); }
